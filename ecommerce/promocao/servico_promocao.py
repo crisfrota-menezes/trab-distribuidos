@@ -4,7 +4,6 @@ import random
 import json
 import requests
 import threading
-import time
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
@@ -123,9 +122,12 @@ def registrar_interesse(email: str, categorias: list):
     categorias = list(dict.fromkeys(categorias))
 
     with lock_interessados:
-        for categoria in categorias:
-            if email not in interessados[categoria]:
-                interessados[categoria].append(email)
+        for categoria in CATEGORIAS_VALIDAS:
+            if categoria in categorias:
+                if email not in interessados[categoria]:
+                    interessados[categoria].append(email)
+            elif email in interessados[categoria]:
+                interessados[categoria].remove(email)
 
         salvar_interessados(interessados)
 
@@ -177,7 +179,7 @@ def gerar_promocao(canal, chave_privada):
 
         if not produtos:
             print("Nenhum produto disponível para promoção.")
-            time.sleep(10)
+            canal.connection.sleep(10)
             continue
 
         produtos_por_categoria = {
@@ -204,7 +206,7 @@ def gerar_promocao(canal, chave_privada):
 
         if not categorias_disponiveis:
             print("Nenhuma categoria disponível.")
-            time.sleep(10)
+            canal.connection.sleep(10)
             continue
 
         categoria = random.choice(
@@ -261,7 +263,7 @@ def gerar_promocao(canal, chave_privada):
         print(f"Evento publicado: {routing_key}")
         print(f"Total de destinatários: {len(destinatarios)}")
 
-        time.sleep(10)
+        canal.connection.sleep(10)
 
 def processar_evento_inscricao(
     canal, method, properties, body,

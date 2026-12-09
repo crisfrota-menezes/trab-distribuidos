@@ -5,8 +5,8 @@ import shared.auxi as auxi
 
 RABBITMQ_HOST = 'localhost'
 RABBITMQ_PORT = 5672
-RABBITMQ_USER = 'admin'
-RABBITMQ_PASSWORD = 'admin'
+RABBITMQ_USER = 'guest'
+RABBITMQ_PASSWORD = 'guest'
 
 EXCHANGE_ECOMMERCE = 'eCommerce'
 EXCHANGE_PROMOCAO = 'Promocao'

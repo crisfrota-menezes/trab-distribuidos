@@ -1,6 +1,6 @@
 import os
 import sys
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 import threading
@@ -38,10 +38,8 @@ conexoes_subscription: dict[int, list[asyncio.Queue]] = {}
 conexoes_subscription_promocoes: dict[str, list[asyncio.Queue]] = {}
 loop_principal: asyncio.AbstractEventLoop = None 
 pedidos = {}
-produtos = []
 proximo_pedido_id = 1
 lock = threading.Lock()
-evento_produtos = threading.Event()
 evento_consumidor_pronto = threading.Event()
 evento_consumidor_promocoes_pronto = threading.Event()
 
@@ -52,10 +50,7 @@ graphql_app = GraphQLRouter(
     subscription_protocols=[
         GRAPHQL_TRANSPORT_WS_PROTOCOL
     ],
-    allowed_origins=[
-        "http://localhost:5500",
-        "http://127.0.0.1:5500"
-    ]
+    allowed_origins=["*"]
 )
 
 app.include_router(
@@ -236,18 +231,11 @@ def notifica_cliente(pedido_id: int, dados_evento: dict):
     )
 
 def processar_evento(canal, evento, chave_privada):
-    global produtos
-
     tipo = evento["tipo"]
     dados = evento["dados"]
     pedido_id = dados.get("pedido_id")
 
     match tipo:
-
-        case "produto.lista":
-            with lock:
-                produtos = dados["produtos"]
-            evento_produtos.set()
 
         case "pedido.estoque_ok":
             with lock:
@@ -310,9 +298,6 @@ def receber_evento(canal, metodo, propriedades, corpo, chave_privada, chaves_pub
 
     #Descobre qual chave publica usar
     match tipo:
-        case "produto.lista":
-            chave_publica = chaves_publicas["estoque"]
-
         case "pedido.estoque_ok":
             chave_publica = chaves_publicas["estoque"]
 
@@ -436,7 +421,6 @@ def iniciar_consumidor(chave_privada, chaves_publicas):
 
     canal.queue_declare(queue=FILA_PRINCIPAL, durable=True)
 
-    canal.queue_bind(exchange=rmq.EXCHANGE_ECOMMERCE, queue=FILA_PRINCIPAL, routing_key="produto.lista")
     canal.queue_bind(exchange=rmq.EXCHANGE_ECOMMERCE, queue=FILA_PRINCIPAL, routing_key="pedido.estoque_ok")
     canal.queue_bind(exchange=rmq.EXCHANGE_ECOMMERCE, queue=FILA_PRINCIPAL, routing_key="estoque.indisponivel")
 
@@ -458,16 +442,10 @@ def iniciar_consumidor(chave_privada, chaves_publicas):
 
 def processar_criacao_pedido(produtos: list):
     if not produtos:
-        raise HTTPException(
-            status_code=400,
-            detail="O pedido não possui produtos."
-        )
+        raise ValueError("O pedido não possui produtos.")
 
     if any(p["quantidade"] <= 0 for p in produtos):
-        raise HTTPException(
-            status_code=400,
-            detail="A quantidade deve ser maior que zero."
-        )
+        raise ValueError("A quantidade deve ser maior que zero.")
 
     global proximo_pedido_id
 
@@ -500,10 +478,9 @@ def processar_criacao_pedido(produtos: list):
         )
 
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Erro ao publicar pedido: {str(e)}"
-        )
+        with lock:
+            pedidos.pop(pedido_id, None)
+        raise RuntimeError(f"Erro ao publicar pedido: {str(e)}")
 
     finally:
         if conexao is not None and conexao.is_open:
@@ -519,20 +496,14 @@ def processar_exclusao_pedido(pedido_id: int):
     with lock:
         pedido = pedidos.get(pedido_id)
         if not pedido:
-            raise HTTPException(status_code=404, detail="Pedido não encontrado.")
+            raise ValueError("Pedido não encontrado.")
 
         status_atual = pedido.get("status")
         if status_atual in ["pagamento_aprovado", "enviado"]:
-            raise HTTPException(
-                status_code=400,
-                detail="Não é possível cancelar um pedido que já foi pago ou enviado."
-            )
+            raise ValueError("Não é possível cancelar um pedido que já foi pago ou enviado.")
 
         if status_atual == "excluido":
-            raise HTTPException(
-                status_code=400,
-                detail="Este pedido já está cancelado/excluído."
-            )
+            raise ValueError("Este pedido já está cancelado/excluído.")
 
         pedido["status"] = "excluido"
         produtos_pedido = pedido.get("produtos", [])
@@ -548,13 +519,16 @@ def processar_exclusao_pedido(pedido_id: int):
         "produtos": produtos_pedido
     })
 
+    conexao = None
     try:
         conexao, canal = rmq.criar_canal()
         rmq.publicar_evento(canal, rmq.EXCHANGE_ECOMMERCE, evento, chave_privada)
-        conexao.close()
     except Exception as e:
         print(f"Erro ao publicar pedido.excluido no RabbitMQ: {e}")
-        raise HTTPException(status_code=500, detail=f"Erro ao publicar evento no barramento: {str(e)}")
+        raise RuntimeError(f"Erro ao publicar evento no barramento: {str(e)}")
+    finally:
+        if conexao is not None and conexao.is_open:
+            conexao.close()
 
     return {
         "status": "sucesso",
@@ -564,25 +538,16 @@ def processar_exclusao_pedido(pedido_id: int):
 
 def processar_inscricao_promocao(email: str, categorias: list):
     if not isinstance(email, str) or not email.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="O e-mail é obrigatório."
-        )
+        raise ValueError("O e-mail é obrigatório.")
 
     email = email.strip().lower()
 
     if not isinstance(categorias, list) or not categorias:
-        raise HTTPException(
-            status_code=400,
-            detail="Informe pelo menos uma categoria."
-        )
+        raise ValueError("Informe pelo menos uma categoria.")
 
     for categoria in categorias:
         if categoria not in CATEGORIAS_VALIDAS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Categoria inválida: {categoria}"
-            )
+            raise ValueError(f"Categoria inválida: {categoria}")
 
     categorias = list(dict.fromkeys(categorias))
 
@@ -613,10 +578,7 @@ def processar_inscricao_promocao(email: str, categorias: list):
         )
 
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Erro no RabbitMQ: {str(e)}"
-        )
+        raise RuntimeError(f"Erro no RabbitMQ: {str(e)}")
 
     finally:
         if conexao is not None and conexao.is_open:
@@ -629,10 +591,7 @@ def processar_inscricao_promocao(email: str, categorias: list):
 
 def processar_cancelamento_promocao(email: str):
     if not isinstance(email, str) or not email.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="O e-mail é obrigatório para cancelar a inscrição."
-        )
+        raise ValueError("O e-mail é obrigatório para cancelar a inscrição.")
 
     email = email.strip().lower()
 
@@ -662,10 +621,7 @@ def processar_cancelamento_promocao(email: str):
         )
 
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Erro no RabbitMQ: {str(e)}"
-        )
+        raise RuntimeError(f"Erro no RabbitMQ: {str(e)}")
 
     finally:
         if conexao is not None and conexao.is_open:

@@ -1,20 +1,5 @@
 {
-    "Ultra": [
-        "consumidorb@exemplo.com",
-        "teste30c@exemplo.com",
-        "teste34c@exemplo.com",
-        "teste35@exemplo.com",
-        "teste45a@exemplo.com"
-    ],
-    "Punch": [
-        "teste30b@exemplo.com",
-        "teste34b@exemplo.com",
-        "teste34d@exemplo.com",
-        "teste45a@exemplo.com"
-    ],
-    "Tradicionais": [
-        "teste30c@exemplo.com",
-        "teste34c@exemplo.com",
-        "teste45a@exemplo.com"
-    ]
+    "Ultra": [],
+    "Punch": [],
+    "Tradicionais": []
 }

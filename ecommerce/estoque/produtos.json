@@ -3,19 +3,19 @@
         "produto_id": 1,
         "nome": "Monster Tradicional",
         "valor": 12.0,
-        "quantidade": 25
+        "quantidade": 30
     },
     "2": {
         "produto_id": 2,
         "nome": "Monster Mango Loco",
         "valor": 12.0,
-        "quantidade": 35
+        "quantidade": 40
     },
     "3": {
         "produto_id": 3,
         "nome": "Monster Ultra White",
         "valor": 12.0,
-        "quantidade": 46
+        "quantidade": 50
     },
     "4": {
         "produto_id": 4,
@@ -33,7 +33,7 @@
         "produto_id": 6,
         "nome": "Monster Ultra Watermelon",
         "valor": 12.0,
-        "quantidade": 8
+        "quantidade": 10
     },
     "7": {
         "produto_id": 7,
