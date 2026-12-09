@@ -1,10 +1,127 @@
-const API_URL = window.location.hostname.includes("github.dev")
-    ? `https://${window.location.hostname.replace("-3000.", "-8000.")}`
-    : "http://127.0.0.1:8000";
+const URL_GRAPHQL = "http://localhost:8000/graphql";
+const URL_GRAPHQL_WS = URL_GRAPHQL.replace(/^http/, "ws");
+
+async function executarGraphQL(query, variables = {}) {
+    const resposta = await fetch(URL_GRAPHQL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            query: query,
+            variables: variables
+        })
+    });
+
+    if (!resposta.ok) {
+        throw new Error(
+            `Erro HTTP: ${resposta.status}`
+        );
+    }
+
+    const resultado = await resposta.json();
+
+    if (resultado.errors?.length > 0) {
+        const mensagens = resultado.errors
+            .map(erro => erro.message)
+            .join("; ");
+
+        throw new Error(mensagens);
+    }
+
+    return resultado.data;
+}
+
+function executarSubscription(
+    query,
+    variables,
+    onDados,
+    onEncerrar = () => {}
+) {
+    const socket = new WebSocket(
+        URL_GRAPHQL_WS,
+        "graphql-transport-ws"
+    );
+
+    socket.onopen = () => {
+        socket.send(JSON.stringify({
+            type: "connection_init"
+        }));
+    };
+
+    socket.onmessage = (event) => {
+        try {
+            const mensagem = JSON.parse(event.data);
+
+            switch (mensagem.type) {
+
+                case "connection_ack":
+                    socket.send(JSON.stringify({
+                        id: "1",
+                        type: "subscribe",
+                        payload: {
+                            query: query,
+                            variables: variables
+                        }
+                    }));
+                    break;
+
+                case "next":
+                    if (mensagem.payload.errors?.length) {
+                        console.error(
+                            "Erro GraphQL:",
+                            mensagem.payload.errors
+                        );
+                    } else {
+                        onDados(mensagem.payload.data);
+                    }
+                    break;
+
+                case "error":
+                    console.error(
+                        "Erro na Subscription:",
+                        mensagem.payload
+                    );
+                    socket.close();
+                    break;
+
+                case "complete":
+                    socket.close();
+                    break;
+
+                case "ping":
+                    socket.send(JSON.stringify({
+                        type: "pong",
+                        payload: mensagem.payload
+                    }));
+                    break;
+            }
+
+        } catch (error) {
+            console.error(
+                "Erro ao processar Subscription:", error
+            );
+        }
+    };
+
+    socket.onerror = (error) => {
+        console.error("Erro no WebSocket:", error);
+    };
+
+    socket.onclose = () => {
+        onEncerrar();
+    };
+
+    return socket;
+}
 
 let produtosCatalogo = [], pedidoAtual = [], pedidosFinalizados = [];
 let produtoSelecionado = null, quantidadeSelecionada = 1;
-const conexoesSSE = {};
+const conexoesSubscription = {};
+let conexaoSubscriptionPromocao = null;
+let emailSubscriptionPromocao = null;
+
+const CHAVE_EMAIL_PROMOCAO = "monster_email_promocao";
 
 const STATUS_MAP = {
     "criado": { dot: "aguardando", label: "Aguardando Processamento", css: "status-aguardando" },
@@ -29,69 +146,105 @@ function navegarPara(telaId) {
     }
 }
 
-function conectarSSE(pedidoId) {
-    if (conexoesSSE[pedidoId]) return;
+function conectarSubscriptionPedido(pedidoId) {
+    if (conexoesSubscription[pedidoId]) return;
 
-    const source = new EventSource(`${API_URL}/pedidos/stream/${pedidoId}`);
-    conexoesSSE[pedidoId] = source;
-
-    source.onmessage = (event) => {
-        try {
-            const data = JSON.parse(event.data);
-            const pedido = pedidosFinalizados.find(p => p.id === pedidoId);
-
-            if (pedido && data.status) {
-                pedido.status = data.status;
-                if (data.checkout_url) {
-                    pedido.checkout_url = data.checkout_url;
-                }
-                salvarHistoricoLocalStorage();
-                atualizarStatusProcesso();
-
-                // Sempre que o estoque mudar (reserva ou cancelamento), atualiza o catálogo
-                if (["estoque_ok", "excluido"].includes(data.status)) {
-                    carregarProdutos();
-                }
-
-                // Se estiver na tela de histórico, re-renderiza os cards
-                if (!$("tela-consultar-pedidos").classList.contains("hidden")) {
-                    renderizarHistoricoPedidos();
-                }
+    const socket = executarSubscription(`
+        subscription AcompanharPedido($pedidoId: Int!) {
+            notificacoesPedido(pedidoId: $pedidoId) {
+                pedidoId
+                status
+                mensagem
+                checkoutUrl
             }
-
-            // Encerra o SSE quando o pedido atinge um estado final
-            if (["enviado", "excluido"].includes(data.status)) {
-                source.close();
-                delete conexoesSSE[pedidoId];
-            }
-        } catch (e) {
-            console.error("Erro ao processar mensagem SSE:", e);
         }
-    };
+    `, {
+        pedidoId: pedidoId
+    }, (dados) => {
 
-    source.onerror = () => {
-        source.close();
-        delete conexoesSSE[pedidoId];
-    };
+        const data = dados.notificacoesPedido;
+
+        if (!data || data.pedidoId !== pedidoId) return;
+
+        console.log(
+            `Pedido #${pedidoId}:`,
+            data.status,
+            data.mensagem
+        );
+
+        const pedido = pedidosFinalizados.find(
+            p => p.id === pedidoId
+        );
+
+        if (pedido && data.status) {
+            pedido.status = data.status;
+            pedido.checkout_url = data.checkoutUrl;
+
+            salvarHistoricoLocalStorage();
+            atualizarStatusProcesso();
+
+            if ([
+                "estoque_ok",
+                "pagamento_aguardando",
+                "enviado",
+                "excluido"
+            ].includes(data.status)) {
+                carregarProdutos();
+            }
+
+            if (!$("tela-consultar-pedidos")
+                .classList.contains("hidden")) {
+                renderizarHistoricoPedidos();
+            }
+        }
+
+    }, () => {
+        delete conexoesSubscription[pedidoId];
+
+        console.log(
+            `Subscription do pedido #${pedidoId} encerrada.`
+        );
+    });
+
+    conexoesSubscription[pedidoId] = socket;
 }
 
 async function carregarProdutos() {
     try {
-        const res = await fetch(`${API_URL}/produtos?_t=${Date.now()}`);
-        if (!res.ok) throw new Error();
-        produtosCatalogo = await res.json();
-    } catch {
-        produtosCatalogo = [
-            { produto_id: 1, nome: "Monster Tradicional", valor: 12.00, quantidade: 30 },
-            { produto_id: 2, nome: "Monster Mango Loco", valor: 12.00, quantidade: 40 },
-            { produto_id: 3, nome: "Monster Ultra White", valor: 12.00, quantidade: 50 },
-            { produto_id: 4, nome: "Monster Pacific Punch", valor: 12.00, quantidade: 20 },
-            { produto_id: 5, nome: "Monster Pipeline Punch", valor: 12.00, quantidade: 15 },
-            { produto_id: 6, nome: "Monster Ultra Watermelon", valor: 12.00, quantidade: 10 },
-            { produto_id: 7, nome: "Monster Rio Punch", valor: 12.00, quantidade: 0 }
-        ];
+        const dados = await executarGraphQL(`
+            query {
+                produtos {
+                    produtoId
+                    nome
+                    valor
+                    quantidade
+                }
+            }
+        `);
+
+        produtosCatalogo = dados.produtos.map(p => ({
+            produto_id: p.produtoId,
+            nome: p.nome,
+            valor: p.valor,
+            quantidade: p.quantidade
+        }));
+
+        renderizarCatalogo();
+
+    } catch (error) {
+        console.error(
+            "Erro ao consultar produtos:", error
+        );
+
+        produtosCatalogo = [];
+
+        $("grid-produtos").innerHTML = `
+            <div class="empty-state">
+                <p>Não foi possível consultar os produtos.</p>
+                <p>Tente novamente mais tarde.</p>
+            </div>
+        `;
     }
-    renderizarCatalogo();
 }
 
 function renderizarCatalogo() {
@@ -190,35 +343,42 @@ function atualizarUIPedidoAtual() {
 async function finalizarPedido() {
     if (!pedidoAtual.length) return;
 
-    const payload = {
-        produtos: pedidoAtual.map(i => ({ produto_id: i.produto_id, quantidade: i.quantidade }))
-    };
+    const produtos = pedidoAtual.map(i => ({
+        produtoId: i.produto_id,
+        quantidade: i.quantidade
+    }));
 
     try {
-        const res = await fetch(`${API_URL}/pedidos`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
+        const dados = await executarGraphQL(`
+            mutation CriarPedido(
+                $produtos: [ProdutoPedidoInput!]!
+            ) {
+                criarPedido(produtos: $produtos) {
+                    status
+                    pedidoId
+                    mensagem
+                }
+            }
+        `, {
+            produtos: produtos
         });
 
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.detail || "Erro ao registrar pedido.");
-        }
+        const result = dados.criarPedido;
 
-        const result = await res.json();
         const novoPedido = {
-            id: result.pedido_id,
+            id: result.pedidoId,
             data: new Date().toLocaleString("pt-BR"),
             itens: [...pedidoAtual],
-            total: pedidoAtual.reduce((a, b) => a + (b.valor * b.quantidade), 0),
+            total: pedidoAtual.reduce(
+                (a, b) => a + (b.valor * b.quantidade), 0
+            ),
             status: "criado"
         };
 
         pedidosFinalizados.unshift(novoPedido);
         salvarHistoricoLocalStorage();
 
-        conectarSSE(novoPedido.id);
+        conectarSubscriptionPedido(novoPedido.id);
         carregarProdutos();
 
         pedidoAtual = [];
@@ -321,24 +481,34 @@ function renderizarHistoricoPedidos() {
 }
 
 async function cancelarPedido(pedidoId) {
-    if (!confirm(`Deseja realmente cancelar o Pedido #${pedidoId}?`)) {
+    if (!confirm(
+        `Deseja realmente cancelar o Pedido #${pedidoId}?`
+    )) {
         return;
     }
 
     try {
-        const res = await fetch(`${API_URL}/pedidos/${pedidoId}`, {
-            method: "DELETE"
+        const dados = await executarGraphQL(`
+            mutation ExcluirPedido($pedidoId: Int!) {
+                excluirPedido(pedidoId: $pedidoId) {
+                    status
+                    pedidoId
+                    mensagem
+                }
+            }
+        `, {
+            pedidoId: pedidoId
         });
 
-        const data = await res.json().catch(() => ({}));
+        const data = dados.excluirPedido;
 
-        if (!res.ok) {
-            throw new Error(data.detail || "Erro ao cancelar pedido.");
-        }
+        const pedido = pedidosFinalizados.find(
+            p => p.id === pedidoId
+        );
 
-        const pedido = pedidosFinalizados.find(p => p.id === pedidoId);
         if (pedido) {
             pedido.status = "excluido";
+
             salvarHistoricoLocalStorage();
             atualizarStatusProcesso();
             renderizarHistoricoPedidos();
@@ -346,7 +516,10 @@ async function cancelarPedido(pedidoId) {
 
         carregarProdutos();
 
-        alert(data.mensagem || "Pedido cancelado com sucesso!");
+        alert(
+            data.mensagem || "Pedido cancelado com sucesso!"
+        );
+
     } catch (err) {
         alert(`Erro ao cancelar pedido: ${err.message}`);
     }
@@ -358,18 +531,24 @@ function salvarHistoricoLocalStorage() {
 
 function carregarHistoricoLocalStorage() {
     try {
-        const salvos = localStorage.getItem("monster_pedidos_finalizados");
+        const salvos = localStorage.getItem(
+            "monster_pedidos_finalizados"
+        );
+
         if (salvos) {
             pedidosFinalizados = JSON.parse(salvos);
+
             atualizarBotaoConsultarPedidos();
 
-            // Reconecta o SSE para pedidos que ainda estão em processamento
+            // Reconecta as Subscriptions dos pedidos
+            // que ainda estão em processamento.
             pedidosFinalizados.forEach(p => {
                 if (!["enviado", "excluido"].includes(p.status)) {
-                    conectarSSE(p.id);
+                    conectarSubscriptionPedido(p.id);
                 }
             });
         }
+
     } catch (e) {
         console.warn("Erro ao ler localStorage:", e);
     }
@@ -377,6 +556,7 @@ function carregarHistoricoLocalStorage() {
 
 document.addEventListener("DOMContentLoaded", () => {
     carregarHistoricoLocalStorage();
+    carregarInscricaoPromocaoLocalStorage();
     carregarProdutos();
     atualizarStatusProcesso();
     navegarPara("tela-catalogo");
@@ -415,38 +595,74 @@ document.addEventListener("DOMContentLoaded", () => {
 
 async function inscreverPromocao() {
     const emailInput = $("input-promocao-email");
-    const email = emailInput?.value.trim();
-    const checkboxes = document.querySelectorAll("input[name='categoria']:checked");
-    const categorias = Array.from(checkboxes).map(cb => cb.value);
+    const email = emailInput?.value.trim().toLowerCase();
+
+    const checkboxes = document.querySelectorAll(
+        "input[name='categoria']:checked"
+    );
+
+    const categorias = Array.from(checkboxes).map(
+        cb => cb.value
+    );
 
     if (!email) {
-        exibirFeedbackPromocao("Por favor, informe seu e-mail.", "erro");
+        exibirFeedbackPromocao(
+            "Por favor, informe seu e-mail.",
+            "erro"
+        );
         return;
     }
 
     if (categorias.length === 0) {
-        exibirFeedbackPromocao("Selecione pelo menos uma categoria de promoção.", "erro");
+        exibirFeedbackPromocao(
+            "Selecione pelo menos uma categoria de promoção.",
+            "erro"
+        );
         return;
     }
 
     const btn = $("btn-inscrever-promocao");
     const textoOriginal = btn.innerHTML;
+
     btn.disabled = true;
     btn.textContent = "Inscrevendo...";
 
     try {
-        const res = await fetch(`${API_URL}/promocoes/inscrever`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email, categorias })
+        const dados = await executarGraphQL(`
+            mutation InscreverPromocao(
+                $email: String!,
+                $categorias: [String!]!
+            ) {
+                inscreverPromocao(
+                    email: $email,
+                    categorias: $categorias
+                ) {
+                    status
+                    mensagem
+                }
+            }
+        `, {
+            email: email,
+            categorias: categorias
         });
 
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Erro ao inscrever.");
+        const data = dados.inscreverPromocao;
 
-        exibirFeedbackPromocao(`${data.mensagem || "Inscrição realizada com sucesso! Fique atento ao seu e-mail."}`, "sucesso");
+        localStorage.setItem(CHAVE_EMAIL_PROMOCAO, email);
+
+        conectarSubscriptionPromocao(email);
+
+        exibirFeedbackPromocao(
+            data.mensagem || "Inscrição realizada com sucesso!",
+            "sucesso"
+        );
+
     } catch (err) {
-        exibirFeedbackPromocao(`Erro: ${err.message}`, "erro");
+        exibirFeedbackPromocao(
+            `Erro: ${err.message}`,
+            "erro"
+        );
+
     } finally {
         btn.disabled = false;
         btn.innerHTML = textoOriginal;
@@ -455,32 +671,61 @@ async function inscreverPromocao() {
 
 async function cancelarPromocao() {
     const emailInput = $("input-promocao-email");
-    const email = emailInput?.value.trim();
+    const email = emailInput?.value.trim().toLowerCase();
 
     if (!email) {
-        exibirFeedbackPromocao("Digite seu e-mail no campo acima para cancelar a inscrição.", "erro");
+        exibirFeedbackPromocao(
+            "Digite seu e-mail no campo acima para cancelar a inscrição.",
+            "erro"
+        );
+
         emailInput?.focus();
         return;
     }
 
     const btn = $("btn-cancelar-promocao");
     const textoOriginal = btn.innerHTML;
+
     btn.disabled = true;
     btn.textContent = "Cancelando...";
 
     try {
-        const res = await fetch(`${API_URL}/promocoes/cancelar`, {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email })
+        const dados = await executarGraphQL(`
+            mutation CancelarPromocao($email: String!) {
+                cancelarPromocao(email: $email) {
+                    status
+                    mensagem
+                }
+            }
+        `, {
+            email: email
         });
 
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Erro ao cancelar inscrição.");
+        const data = dados.cancelarPromocao;
 
-        exibirFeedbackPromocao(`${data.mensagem || "Inscrição cancelada com sucesso."}`, "sucesso");
+        if (emailSubscriptionPromocao === email) {
+            desconectarSubscriptionPromocao();
+
+            $("painel-notificacoes-promocao").classList.add("hidden");
+
+            $("lista-notificacoes-promocao").replaceChildren();
+        }
+
+        if (localStorage.getItem(CHAVE_EMAIL_PROMOCAO) === email) {
+            localStorage.removeItem(CHAVE_EMAIL_PROMOCAO);
+        }
+
+        exibirFeedbackPromocao(
+            data.mensagem || "Inscrição cancelada com sucesso.",
+            "sucesso"
+        );
+
     } catch (err) {
-        exibirFeedbackPromocao(`Erro: ${err.message}`, "erro");
+        exibirFeedbackPromocao(
+            `Erro: ${err.message}`,
+            "erro"
+        );
+
     } finally {
         btn.disabled = false;
         btn.innerHTML = textoOriginal;
@@ -493,4 +738,167 @@ function exibirFeedbackPromocao(mensagem, tipo) {
     el.textContent = mensagem;
     el.className = `promocao-feedback feedback-${tipo}`;
     el.classList.remove("hidden");
+}
+
+function exibirNotificacaoPromocao(promocao) {
+    const lista = $("lista-notificacoes-promocao");
+
+    if (!lista) return;
+
+    const formatarMoeda = valor =>
+        Number(valor).toLocaleString("pt-BR", {
+            style: "currency",
+            currency: "BRL"
+        });
+
+    const card = document.createElement("article");
+    card.className = "notificacao-promocao";
+
+    const categoria = document.createElement("span");
+    categoria.className = "notificacao-promocao-categoria";
+    categoria.textContent = promocao.categoria;
+
+    const nome = document.createElement("h4");
+    nome.className = "notificacao-promocao-nome";
+    nome.textContent = promocao.nome;
+
+    const precos = document.createElement("div");
+    precos.className = "notificacao-promocao-precos";
+
+    const precoOriginal = document.createElement("span");
+    precoOriginal.className = "notificacao-preco-original";
+    precoOriginal.textContent = formatarMoeda(
+        promocao.valorOriginal
+    );
+
+    const precoPromocional = document.createElement("strong");
+    precoPromocional.className = "notificacao-preco-promocional";
+    precoPromocional.textContent = formatarMoeda(
+        promocao.valorPromocional
+    );
+
+    const desconto = document.createElement("span");
+    desconto.className = "notificacao-promocao-desconto";
+    desconto.textContent = `${promocao.descontoPercentual}% OFF`;
+
+    const horario = document.createElement("p");
+    horario.className = "notificacao-promocao-horario";
+    horario.textContent = `Recebida às ${
+        new Date().toLocaleTimeString("pt-BR")
+    }`;
+
+    precos.append(
+        precoOriginal,
+        precoPromocional,
+        desconto
+    );
+
+    card.append(
+        categoria,
+        nome,
+        precos,
+        horario
+    );
+
+    lista.prepend(card);
+
+    while (lista.children.length > 20) {
+        lista.lastElementChild.remove();
+    }
+}
+
+function desconectarSubscriptionPromocao() {
+    const socket = conexaoSubscriptionPromocao;
+
+    conexaoSubscriptionPromocao = null;
+    emailSubscriptionPromocao = null;
+
+    if (socket) {
+        socket.close();
+    }
+}
+
+function conectarSubscriptionPromocao(email) {
+    email = email.trim().toLowerCase();
+
+    if (!email) return;
+
+    if (
+        emailSubscriptionPromocao === email &&
+        conexaoSubscriptionPromocao &&
+        [
+            WebSocket.CONNECTING,
+            WebSocket.OPEN
+        ].includes(conexaoSubscriptionPromocao.readyState)
+    ) {
+        return;
+    }
+
+    desconectarSubscriptionPromocao();
+
+    emailSubscriptionPromocao = email;
+
+    const painel = $("painel-notificacoes-promocao");
+    const status = $("status-subscription-promocao");
+    const lista = $("lista-notificacoes-promocao");
+
+    painel.classList.remove("hidden");
+    lista.replaceChildren();
+
+    status.textContent = `Aguardando promoções para ${email}...`;
+
+    const socket = executarSubscription(`
+        subscription ReceberPromocoes($email: String!) {
+            notificacoesPromocao(email: $email) {
+                produtoId
+                nome
+                categoria
+                valorOriginal
+                valorPromocional
+                descontoPercentual
+                timestamp
+            }
+        }
+    `, {
+        email: email
+    }, (dados) => {
+
+        if (conexaoSubscriptionPromocao !== socket) return;
+
+        const promocao = dados.notificacoesPromocao;
+
+        if (!promocao) return;
+
+        console.log("Promoção recebida:", promocao);
+
+        status.textContent = `Recebendo promoções para ${email}`;
+
+        exibirNotificacaoPromocao(promocao);
+
+    }, () => {
+
+        if (conexaoSubscriptionPromocao !== socket) return;
+
+        conexaoSubscriptionPromocao = null;
+        emailSubscriptionPromocao = null;
+
+        status.textContent =
+            "Conexão encerrada. Recarregue a página para reconectar.";
+
+        console.log("Subscription de promoções encerrada.");
+    });
+
+    conexaoSubscriptionPromocao = socket;
+}
+
+function carregarInscricaoPromocaoLocalStorage() {
+    const email = localStorage.getItem(
+        CHAVE_EMAIL_PROMOCAO
+    );
+
+    if (!email) return;
+
+    $("input-promocao-email").value = email;
+
+    conectarSubscriptionPromocao(email);
 }

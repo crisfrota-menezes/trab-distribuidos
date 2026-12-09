@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Monster Energy E-Commerce - Catálogo de bebidas e gerenciamento de pedidos.">
     <title>Monster Energy E-Commerce</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=2">
 </head>
 
 <body>
@@ -78,8 +78,8 @@
             <div class="promocoes-card" id="card-promocoes">
                 <div class="promocoes-header">
                     <h2 class="promocoes-title">Receba Promoções</h2>
-                    <p class="promocoes-subtitle">Cadastre seu e-mail e escolha as categorias para receber promoções
-                        exclusivas diretamente por e-mail.</p>
+                    <p class="promocoes-subtitle">Informe seu e-mail e escolha as categorias de interesse para receber 
+                        notificações de promoções em tempo real diretamente nesta página.</p>
                 </div>
 
                 <form id="form-promocao" class="promocoes-form" onsubmit="event.preventDefault(); inscreverPromocao();">
@@ -128,6 +128,20 @@
 
                     <div id="promocao-feedback" class="promocao-feedback hidden"></div>
                 </form>
+                    <div id="painel-notificacoes-promocao" class="painel-notificacoes-promocao hidden">
+
+                        <h3>Notificações de Promoções</h3>
+
+                        <p id="status-subscription-promocao"
+                        class="status-subscription-promocao">
+                            Aguardando conexão...
+                        </p>
+
+                        <div id="lista-notificacoes-promocao"
+                            class="lista-notificacoes-promocao"
+                            aria-live="polite">
+                        </div>
+                </div>
             </div>
         </section>
 

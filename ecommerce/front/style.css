@@ -987,3 +987,82 @@ input[type="number"] {
     color: var(--text-danger);
     border: 1px solid var(--text-danger);
 }
+
+.painel-notificacoes-promocao {
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border-color);
+}
+
+.painel-notificacoes-promocao h3 {
+    margin-bottom: 8px;
+}
+
+.status-subscription-promocao {
+    color: var(--text-secondary);
+    font-size: 14px;
+    margin-bottom: 16px;
+}
+
+.lista-notificacoes-promocao {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 400px;
+    overflow-y: auto;
+}
+
+.notificacao-promocao {
+    background: var(--bg-input-dark);
+    border: 1px solid var(--border-color);
+    border-left: 4px solid var(--monster-green);
+    border-radius: 8px;
+    padding: 16px;
+}
+
+.notificacao-promocao-categoria {
+    color: var(--monster-green);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.notificacao-promocao-nome {
+    color: var(--text-primary);
+    font-size: 18px;
+    margin: 8px 0;
+}
+
+.notificacao-promocao-precos {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 10px 0;
+}
+
+.notificacao-preco-original {
+    color: var(--text-muted);
+    text-decoration: line-through;
+}
+
+.notificacao-preco-promocional {
+    color: var(--monster-green);
+    font-size: 22px;
+    font-weight: 700;
+}
+
+.notificacao-promocao-desconto {
+    background: var(--green-accent-alpha);
+    color: var(--monster-green);
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.notificacao-promocao-horario {
+    color: var(--text-muted);
+    font-size: 12px;
+    margin-top: 8px;
+}

@@ -4,6 +4,7 @@ import json
 import threading
 from fastapi import FastAPI
 import uvicorn
+from strawberry.fastapi import GraphQLRouter
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
@@ -13,6 +14,7 @@ if ROOT_DIR not in sys.path:
 
 import shared.auxi as auxi
 import shared.rabbitmq as rmq
+from estoque.schema_graphql import schema
 
 FILA_ESTOQUE = "fila_estoque"
 CHAVE_PRIVADA = os.path.join(BASE_DIR, "chaves", "privada.pem")
@@ -55,6 +57,9 @@ def carregar_produtos():
 produtos = carregar_produtos()
 
 app = FastAPI()
+
+graphql_app = GraphQLRouter(schema)
+app.include_router(graphql_app, prefix="/graphql")
 
 def processar_pedido(canal, evento, chave_privada):
     dados = evento['dados']
@@ -185,7 +190,6 @@ def startup_event():
     t = threading.Thread(target=iniciar_consumidor, daemon=True)
     t.start()
 
-@app.get("/produtos")
 def listar_produtos():
     with lock:
         return list(produtos.values())

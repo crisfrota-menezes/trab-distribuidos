@@ -5,7 +5,6 @@ import json
 import requests
 import threading
 import time
-import resend
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
@@ -16,154 +15,338 @@ import shared.auxi as auxi
 import shared.rabbitmq as rmq
 
 CHAVE_PRIVADA = os.path.join(BASE_DIR, 'chaves', 'privada.pem')
+CHAVE_PUBLICA_PRINCIPAL = os.path.join(
+    BASE_DIR, "chaves", "publicas", "principal.pem"
+)
 JSON_PATH = os.path.join(BASE_DIR, 'promocoes.json')
-TEMPLATE_PATH = os.path.join(BASE_DIR, "promocao.html")
+URL_ESTOQUE = "http://127.0.0.1:8001/graphql"
 
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
-resend.api_key = RESEND_API_KEY
+CATEGORIAS_VALIDAS = (
+    "Ultra",
+    "Punch",
+    "Tradicionais"
+)
+
+DESCONTOS = {
+    "Ultra": 0.10,
+    "Punch": 0.20,
+    "Tradicionais": 0.30
+}
 
 def consulta_produtos():
+    query = """
+        query {
+            produtos {
+                produtoId
+                nome
+                valor
+                quantidade
+            }
+        }
+    """
+
     try:
-        response = requests.get("http://localhost:8001/produtos", timeout=5)
+        response = requests.post(
+            URL_ESTOQUE,
+            json={"query": query},
+            timeout=5
+        )
+
         response.raise_for_status()
-        lista_produtos = response.json()
-        return {p["produto_id"]: p for p in lista_produtos}
+
+        resultado = response.json()
+
+        if resultado.get("errors"):
+            raise RuntimeError(resultado["errors"])
+
+        lista_produtos = resultado["data"]["produtos"]
+
+        return {
+            p["produtoId"]: {
+                "produto_id": p["produtoId"],
+                "nome": p["nome"],
+                "valor": p["valor"],
+                "quantidade": p["quantidade"]
+            }
+            for p in lista_produtos
+            if p["quantidade"] > 0
+        }
 
     except Exception as error:
-        print(f"Não foi possível obter os produtos do estoque: {error}")
+        print(
+            f"Não foi possível obter os produtos "
+            f"do estoque: {error}"
+        )
+
         return {}
 
 def carregar_interessados() -> dict:
-    if not os.path.exists(JSON_PATH):
-        return {"Ultra": [], "Punch": [], "Tradicionais": []}
-    with open(JSON_PATH, 'r', encoding="utf-8") as f:
-        dados = json.load(f)
-        for cat in ["Ultra", "Punch", "Tradicionais"]:
-            if cat not in dados:
-                dados[cat] = []
-        return dados
+    dados = {}
+
+    if os.path.exists(JSON_PATH):
+        with open(JSON_PATH, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+
+    resultado = {}
+
+    for categoria in CATEGORIAS_VALIDAS:
+        emails = dados.get(categoria, [])
+
+        resultado[categoria] = list(dict.fromkeys(
+            email.strip().lower()
+            for email in emails
+            if isinstance(email, str) and email.strip()
+        ))
+
+    return resultado
 
 def salvar_interessados(interessados: dict):
     with open(JSON_PATH, 'w', encoding="utf-8") as f:
         json.dump(interessados, f, indent=4, ensure_ascii=False)
 
 interessados = carregar_interessados()
+lock_interessados = threading.Lock()
 
-def enviar_email(email: str, dados_produto: dict):
-    if os.path.exists(TEMPLATE_PATH):
-        with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
-            html = f.read()
-        html = html.replace("{produto}", str(dados_produto['nome']))
-        html = html.replace("{valor_promocional}", f"{dados_produto['valor_promocional']:.2f}")
-        html = html.replace("{categoria}", str(dados_produto['categoria']))
+def registrar_interesse(email: str, categorias: list):
+    if not isinstance(email, str) or not email.strip():
+        raise ValueError("E-mail inválido.")
+
+    email = email.strip().lower()
+
+    if not isinstance(categorias, list) or not categorias:
+        raise ValueError("Nenhuma categoria informada.")
+
+    for categoria in categorias:
+        if categoria not in CATEGORIAS_VALIDAS:
+            raise ValueError(f"Categoria inválida: {categoria}")
+
+    categorias = list(dict.fromkeys(categorias))
+
+    with lock_interessados:
+        for categoria in categorias:
+            if email not in interessados[categoria]:
+                interessados[categoria].append(email)
+
+        salvar_interessados(interessados)
+
+    print(f"Interesse registrado: {email}")
+    print(f"Categorias: {categorias}")
+
+def cancelar_interesse(email: str):
+    if not isinstance(email, str) or not email.strip():
+        raise ValueError("E-mail inválido.")
+
+    email = email.strip().lower()
+
+    categorias_removidas = []
+
+    with lock_interessados:
+        for categoria in CATEGORIAS_VALIDAS:
+            if email in interessados[categoria]:
+                interessados[categoria].remove(email)
+
+                categorias_removidas.append(categoria)
+
+        if categorias_removidas:
+            salvar_interessados(interessados)
+
+    if categorias_removidas:
+        print(f"Inscrição cancelada: {email}")
+        print(f"Categorias removidas: {categorias_removidas}")
+
     else:
-        html = f"<h1>Monster Store</h1><p><b>Promoção Linha {dados_produto['categoria']}:</b> {dados_produto['nome']} por R$ {dados_produto['valor_promocional']:.2f}</p>"
+        print(f"Nenhuma inscrição encontrada para: {email}")
 
-    params: resend.Emails.SendParams = {
-        "from": "Monster Store <onboarding@resend.dev>",
-        "to": [email],
-        "subject": f"Promoção Linha {dados_produto['categoria']}: {dados_produto['nome']}!",
-        "html": html,
-    }
+def identificar_categoria(nome: str):
+    nome = nome.lower()
 
-    try:
-        res = resend.Emails.send(params)
-        print(f"E-mail enviado para {email}: ID {res.get('id')}")
-    except Exception as error:
-        print(f"Erro ao enviar e-mail para {email}: {error}")
+    if "ultra" in nome:
+        return "Ultra"
+
+    if "punch" in nome:
+        return "Punch"
+
+    if "tradicional" in nome or "mango" in nome:
+        return "Tradicionais"
+
+    return None
 
 def gerar_promocao(canal, chave_privada):
     while True:
         produtos = consulta_produtos()
 
         if not produtos:
-            print("Estoque vazio!")
+            print("Nenhum produto disponível para promoção.")
             time.sleep(10)
             continue
 
-        categoria = random.choice(["Ultra", "Punch", "Tradicionais"])
-        
-        descontos = {
-            "Ultra": 0.9,          # 10% de desconto
-            "Punch": 0.8,          # 20% de desconto
-            "Tradicionais": 0.7    # 30% de desconto
+        produtos_por_categoria = {
+            categoria: []
+            for categoria in CATEGORIAS_VALIDAS
         }
 
-        # Filtra os produtos da categoria para fazer sentido temático
-        itens_categoria = [
-            p for p in produtos.values()
-            if (categoria == "Ultra" and "ultra" in p["nome"].lower()) or
-               (categoria == "Punch" and "punch" in p["nome"].lower()) or
-               (categoria == "Tradicionais" and ("tradicional" in p["nome"].lower() or "mango" in p["nome"].lower()))
+        for produto in produtos.values():
+            categoria = identificar_categoria(
+                produto["nome"]
+            )
+
+            if categoria is not None:
+                produtos_por_categoria[categoria].append(
+                    produto
+                )
+
+        categorias_disponiveis = [
+            categoria
+            for categoria, itens
+            in produtos_por_categoria.items()
+            if itens
         ]
 
-        if not itens_categoria:
-            itens_categoria = list(produtos.values())
+        if not categorias_disponiveis:
+            print("Nenhuma categoria disponível.")
+            time.sleep(10)
+            continue
 
-        item = random.choice(itens_categoria)
-        valor_promocional = item['valor'] * descontos[categoria]
+        categoria = random.choice(
+            categorias_disponiveis
+        )
+
+        item = random.choice(
+            produtos_por_categoria[categoria]
+        )
+
+        desconto = DESCONTOS[categoria]
+
+        valor_original = item["valor"]
+
+        valor_promocional = round(
+            valor_original * (1 - desconto), 2
+        )
+
+        with lock_interessados:
+            destinatarios = interessados.get(categoria, []).copy()
 
         dados = {
-            "produto_id": item['produto_id'],
-            "nome": item['nome'],
+            "produto_id": item["produto_id"],
+            "nome": item["nome"],
+            "categoria": categoria,
+            "valor_original": valor_original,
             "valor_promocional": valor_promocional,
-            "categoria": categoria
+            "desconto_percentual": int(
+                round(desconto * 100)
+            ),
+            "destinatarios": destinatarios
         }
 
-        evento = auxi.criar_evento("promocao.criada", dados)
+        evento = auxi.criar_evento(
+            "promocao.criada", dados
+        )
+
         routing_key = f"promocao.categoria.{categoria}"
-        rmq.publicar_evento(canal, rmq.EXCHANGE_PROMOCAO, evento, chave_privada, routing_key)
 
-        emails_destino = interessados.get(categoria, [])
+        rmq.publicar_evento(
+            canal,
+            rmq.EXCHANGE_PROMOCAO,
+            evento,
+            chave_privada,
+            routing_key
+        )
 
-        for email in emails_destino:
-            enviar_email(email, dados)
+        print("\nNova promoção gerada!")
+        print(f"Produto: {dados['nome']}")
+        print(f"Categoria: {categoria}")
+        print(f"Valor original: R$ {valor_original:.2f}")
+        print(f"Valor promocional: R$ {valor_promocional:.2f}")
+        print(f"Desconto: {dados['desconto_percentual']}%")
+        print(f"Evento publicado: {routing_key}")
+        print(f"Total de destinatários: {len(destinatarios)}")
 
         time.sleep(10)
 
-def processar_evento_inscriacao(canal, method, properties, body):
+def processar_evento_inscricao(
+    canal, method, properties, body,
+    chave_publica_principal
+):
     try:
-        evento = json.loads(body.decode("utf-8"))
-        nome_evento = evento.get("nome_evento")
-        conteudo = evento.get("conteudo", {})
-    
+        evento = auxi.json_para_evento(body)
+
+        if not auxi.verificar_assinatura(
+            evento, chave_publica_principal
+        ):
+            print("Assinatura inválida. Evento descartado.")
+            return
+
+        nome_evento = evento["tipo"]
+        conteudo = evento["dados"]
+
+        print(f"\nEvento recebido: {nome_evento}")
+        print("Assinatura válida.")
+
         if nome_evento == "interesse.promocao":
             email = conteudo.get("email")
             categorias = conteudo.get("categorias", [])
 
-            if email:
-                for cat in categorias:
-                    if cat not in interessados:
-                        interessados[cat] = []
-                    if email not in interessados[cat]:
-                        interessados[cat].append(email)
-            
-                salvar_interessados(interessados)
+            registrar_interesse(email, categorias)
 
         elif nome_evento == "inscricao.cancelada":
             email = conteudo.get("email")
-            if email:
-                for cat in interessados:
-                    if email in interessados[cat]:
-                        interessados[cat].remove(email)
-                salvar_interessados(interessados)
-        
-        canal.basic_ack(delivery_tag=method.delivery_tag)
+
+            cancelar_interesse(email)
+
+        else:
+            print(f"Evento desconhecido: {nome_evento}")
 
     except Exception as e:
         print(f"Erro ao processar evento: {e}")
-        canal.basic_ack(delivery_tag=method.delivery_tag)
 
-def consumir_promocoes(): 
+    finally:
+        canal.basic_ack(
+            delivery_tag=method.delivery_tag
+        )
+
+def consumir_promocoes():
+    chave_publica_principal = auxi.carregar_chave_publica(
+        CHAVE_PUBLICA_PRINCIPAL
+    )
+
     conexao, canal = rmq.criar_canal()
+
     fila_promocoes = "fila_promocoes"
 
-    canal.queue_declare(queue=fila_promocoes, durable=True)
-    canal.queue_bind(exchange=rmq.EXCHANGE_PROMOCAO, queue=fila_promocoes, routing_key="interesse.promocao")
-    canal.queue_bind(exchange=rmq.EXCHANGE_PROMOCAO, queue=fila_promocoes, routing_key="inscricao.cancelada")
+    canal.queue_declare(
+        queue=fila_promocoes,
+        durable=True
+    )
 
-    canal.basic_consume(queue=fila_promocoes, on_message_callback=processar_evento_inscriacao, auto_ack=False)
-    
+    canal.queue_bind(
+        exchange=rmq.EXCHANGE_PROMOCAO,
+        queue=fila_promocoes,
+        routing_key="interesse.promocao"
+    )
+
+    canal.queue_bind(
+        exchange=rmq.EXCHANGE_PROMOCAO,
+        queue=fila_promocoes,
+        routing_key="inscricao.cancelada"
+    )
+
+    canal.basic_qos(prefetch_count=1)
+
+    canal.basic_consume(
+        queue=fila_promocoes,
+        on_message_callback=lambda ch, method, properties, body:
+            processar_evento_inscricao(
+                ch,
+                method,
+                properties,
+                body,
+                chave_publica_principal
+            ),
+        auto_ack=False
+    )
+
+    print("[Promoções] Aguardando eventos de interesse...")
+
     canal.start_consuming()
 
 if __name__ == "__main__":
